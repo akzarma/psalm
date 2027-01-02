@@ -967,6 +967,112 @@ final class ReferenceTest extends TestCase
                     }
                 PHP,
             ],
+            'unsetThroughOneOfSeveralKeysMayKeepTheItemBoundByReference' => [
+                'code' => <<<'PHP'
+                    <?php
+                    /**
+                     * @param array{x: int, y: int} $a
+                     * @param "x"|"y" $key
+                     */
+                    function f(array $a, string $key): void {
+                        $r = &$a["x"];
+                        unset($a[$key]);
+                        $r = "bad";
+                        $value = $a["x"] ?? 0;
+                        /** @psalm-check-type-exact $value = 'bad'|int */;
+                        echo $value;
+                    }
+                PHP,
+            ],
+            'unsetThroughOneOfSeveralKeysMayKeepADescendantBoundByReference' => [
+                'code' => <<<'PHP'
+                    <?php
+                    /**
+                     * @param array{x: array{n: int}, y: int} $a
+                     * @param "x"|"y" $key
+                     */
+                    function f(array $a, string $key): void {
+                        $r = &$a["x"]["n"];
+                        unset($a[$key]);
+                        $r = "bad";
+                        $value = $a["x"]["n"] ?? 0;
+                        /** @psalm-check-type-exact $value = 'bad'|int */;
+                        echo $value;
+                    }
+                PHP,
+            ],
+            'unsetOfAComputedKeyMayKeepTheSeparateArrayItemBoundByReference' => [
+                'code' => <<<'PHP'
+                    <?php
+                    /**
+                     * @param array{one: int, two: int} $a
+                     * @param array{x: "one"|"two", y: string} $keys
+                     * @param "x"|"y" $key
+                     */
+                    function f(array $a, array $keys, string $key): void {
+                        $r = &$a[$keys["x"]];
+                        unset($keys[$key]);
+                        $r = "bad";
+                        $value = $a["one"];
+                        /** @psalm-check-type-exact $value = 'bad'|int */;
+                        echo $value;
+                    }
+                PHP,
+            ],
+            'rebindingAnItemThroughAVariableKeyReleasesItsOldPossibleReference' => [
+                'code' => '<?php
+                    /**
+                     * @param array{x: int, z: int} $a
+                     * @param "x"|"z" $removed
+                     */
+                    function f(array $a, string $removed, int $replacement): int {
+                        $bindingKey = "x";
+                        $old = &$a[$bindingKey];
+                        unset($a[$removed]);
+                        $a[$bindingKey] =& $replacement;
+                        $old = "bad";
+                        return $a["x"];
+                    }',
+            ],
+            'rebindingAnItemToItsOwnLiteralSlotKeepsItsPossibleReference' => [
+                'code' => <<<'PHP'
+                    <?php
+                    /**
+                     * @param array{x: int, z: int} $a
+                     * @param 'x'|'z' $removed
+                     */
+                    function f(array $a, string $removed): void {
+                        $bindingKey = 'x';
+                        $old = &$a[$bindingKey];
+                        unset($a[$removed]);
+                        $a[$bindingKey] =& $a['x'];
+                        $old = 'changed';
+                        $value = $a['x'] ?? 0;
+                        /** @psalm-check-type-exact $value = 'changed'|int */;
+                        echo $value;
+                    }
+                PHP,
+            ],
+            'rebindingADifferentItemKeepsTheOldPossibleReference' => [
+                'code' => <<<'PHP'
+                    <?php
+                    /**
+                     * @param array{x: int, y: int, z: int} $a
+                     * @param 'x'|'z' $removed
+                     */
+                    function f(array $a, string $removed, int $replacement): void {
+                        $bindingKey = 'x';
+                        $old = &$a[$bindingKey];
+                        unset($a[$removed]);
+                        $different = 'y';
+                        $a[$different] =& $replacement;
+                        $old = 'changed';
+                        $value = $a['x'] ?? 0;
+                        /** @psalm-check-type-exact $value = 'changed'|int */;
+                        echo $value;
+                    }
+                PHP,
+            ],
             'nestedUnsetThroughAPossiblyMatchingContainerKeepsSiblingFacts' => [
                 'code' => '<?php
                     /**
@@ -975,6 +1081,39 @@ final class ReferenceTest extends TestCase
                      */
                     function f(array $a, string $key): int {
                         $ref = &$a["x"];
+                        if (isset($ref["w"])) {
+                            unset($a[$key]["v"]);
+                            return $ref["w"];
+                        }
+                        return 0;
+                    }',
+            ],
+            'nestedUnsetThroughADisjointContainerKeepsPossiblyBoundOffsetFact' => [
+                'code' => '<?php
+                    /**
+                     * @param array{x: array{v?: int}, y: array{v?: int}, z: array{v?: int}} $a
+                     * @param "x"|"z" $removed
+                     */
+                    function f(array $a, string $removed, string $key): int {
+                        $ref = &$a["x"];
+                        unset($a[$removed]);
+                        if ($key !== "x" && isset($ref["v"])) {
+                            unset($a[$key]["v"]);
+                            return $ref["v"];
+                        }
+                        return 0;
+                    }',
+            ],
+            'nestedUnsetKeepsSiblingFactsUnderAPossiblyBoundContainer' => [
+                'code' => '<?php
+                    /**
+                     * @param array{x: array{v?: int, w?: int}, y: array{v?: int}, z: array{v?: int}} $a
+                     * @param "x"|"z" $removed
+                     * @param "x"|"y" $key
+                     */
+                    function f(array $a, string $removed, string $key): int {
+                        $ref = &$a["x"];
+                        unset($a[$removed]);
                         if (isset($ref["w"])) {
                             unset($a[$key]["v"]);
                             return $ref["w"];
@@ -5943,34 +6082,6 @@ final class ReferenceTest extends TestCase
                     }',
                 'error_message' => 'PossiblyUndefinedArrayOffset',
             ],
-            'unsetThroughOneOfSeveralKeysMayKeepTheItemBoundByReference' => [
-                'code' => '<?php
-                    /**
-                     * @param array{x: int, y: int} $a
-                     * @param "x"|"y" $key
-                     */
-                    function f(array $a, string $key): int {
-                        $r = &$a["x"];
-                        unset($a[$key]);
-                        $r = "bad";
-                        return $a["x"] ?? 0;
-                    }',
-                'error_message' => 'InvalidReturnStatement',
-            ],
-            'unsetThroughOneOfSeveralKeysMayKeepADescendantBoundByReference' => [
-                'code' => '<?php
-                    /**
-                     * @param array{x: array{n: int}, y: int} $a
-                     * @param "x"|"y" $key
-                     */
-                    function f(array $a, string $key): int {
-                        $r = &$a["x"]["n"];
-                        unset($a[$key]);
-                        $r = "bad";
-                        return $a["x"]["n"] ?? 0;
-                    }',
-                'error_message' => 'InvalidReturnStatement',
-            ],
             'nestedUnsetThroughAPossiblyMatchingContainerInvalidatesReferenceOffsetFact' => [
                 'code' => '<?php
                     /**
@@ -5986,20 +6097,22 @@ final class ReferenceTest extends TestCase
                     }',
                 'error_message' => 'PossiblyUndefinedArrayOffset - src' . DIRECTORY_SEPARATOR . 'somefile.php:10:34',
             ],
-            'unsetOfAComputedKeyMayKeepTheSeparateArrayItemBoundByReference' => [
+            'nestedUnsetThroughAPossiblyMatchingContainerInvalidatesPossibleReferenceFact' => [
                 'code' => '<?php
                     /**
-                     * @param array{one: int, two: int} $a
-                     * @param array{x: "one"|"two", y: string} $keys
+                     * @param array{x: array{v?: int}, y: array{v?: int}, z: array{v?: int}} $a
+                     * @param "x"|"z" $removed
                      * @param "x"|"y" $key
                      */
-                    function f(array $a, array $keys, string $key): int {
-                        $r = &$a[$keys["x"]];
-                        unset($keys[$key]);
-                        $r = "bad";
-                        return $a["one"];
+                    function f(array $a, string $removed, string $key): void {
+                        $ref = &$a["x"];
+                        unset($a[$removed]);
+                        if (isset($ref["v"])) {
+                            unset($a[$key]["v"]);
+                            echo $ref["v"];
+                        }
                     }',
-                'error_message' => 'InvalidReturnStatement',
+                'error_message' => 'PossiblyUndefinedArrayOffset - src' . DIRECTORY_SEPARATOR . 'somefile.php:12:34',
             ],
             'unsetThroughAPossibleReferenceKeepsTheItemBoundByReference' => [
                 'code' => '<?php

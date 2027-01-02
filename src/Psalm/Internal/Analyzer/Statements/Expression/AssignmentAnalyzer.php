@@ -2554,8 +2554,17 @@ final class AssignmentAnalyzer
             $context->removeVarFromConflictingClauses($rhs_var_id);
         }
 
-        // bound to itself, it stays bound to what it was: the binding only creates it when it is not set
-        if ($lhs_var_id === $rhs_var_id) {
+        $lhs_location_id = $lhs_var_id;
+        $rhs_location_id = $rhs_var_id;
+
+        if ($context->references_possibly_bound_to !== [] && $stmt->var instanceof ArrayDimFetch) {
+            // Possible references can be stored under the literal keys the offset had when it was bound.
+            $lhs_location_id = ArrayAssignmentAnalyzer::resolveReferenceArrayOffsets($context, $lhs_var_id);
+            $rhs_location_id = ArrayAssignmentAnalyzer::resolveReferenceArrayOffsets($context, $rhs_var_id);
+        }
+
+        // Bound to itself, it stays bound to what it was: the binding only creates it when it is not set.
+        if ($lhs_location_id === $rhs_location_id) {
             self::constrainReferenceToProperty(
                 $statements_analyzer,
                 $stmt,
@@ -2575,6 +2584,10 @@ final class AssignmentAnalyzer
 
         FunctionLikeAnalyzer::unbindByRefParam($statements_analyzer->codebase, $context, $lhs_var_id);
         $context->forgetReferencesPossiblyBound($lhs_var_id);
+
+        if ($lhs_location_id !== $lhs_var_id) {
+            $context->forgetReferencesPossiblyBound($lhs_location_id);
+        }
 
         if ($rhs_var_id === '$GLOBALS[\'' . substr($lhs_var_id, 1) . '\']') {
             $context->bound_globals[$lhs_var_id] = VariableFetchAnalyzer::getGlobalType(

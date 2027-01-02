@@ -4497,26 +4497,16 @@ final class ArrayAssignmentAnalyzer
                     if (!$is_written_path
                         && $update_aliased_container !== null
                         && $position === strlen($var_id)
-                        && isset($vars_in_scope[$var_id])
+                        && (isset($vars_in_scope[$var_id]) || isset($context->references_possibly_bound_to[$var_id]))
                     ) {
-                        // Unsetting a nested item can change its container's shape without removing the container.
-                        $path = [$written_key_type, ...array_column(array_slice($written_offsets, $depth + 1), 1)];
-                        $container_type = $update_aliased_container($vars_in_scope[$var_id], $path);
-                        $context->vars_in_scope[$var_id] = $container_type;
-                        $context->releaseKeysBoundToList($var_id);
-                        $context->removeVarFromConflictingClauses($var_id, $container_type);
-
-                        foreach ($context->getVarsBoundTo($var_id) as $bound_var_id) {
-                            self::removeAliasedOffsets(
-                                $codebase,
-                                $context,
-                                $bound_var_id,
-                                array_slice($written_offsets, $depth),
-                                $update_aliased_container,
-                                root_may_alias: true,
-                            );
-                        }
-
+                        self::removeFromPossiblyAliasedContainers(
+                            $codebase,
+                            $context,
+                            $var_id,
+                            array_slice($written_offsets, $depth),
+                            [$written_key_type, ...array_column(array_slice($written_offsets, $depth + 1), 1)],
+                            $update_aliased_container,
+                        );
                         continue 2;
                     }
 
@@ -4592,6 +4582,46 @@ final class ArrayAssignmentAnalyzer
                 $context->removeVarFromConflictingClauses($var_id);
                 $context->vars_possibly_in_scope[$var_id] = true;
             }
+        }
+    }
+
+    /**
+     * Unsetting a nested item can change the shape of its container and any array still bound to it.
+     *
+     * @param list<array{string, Union}|null> $written_offsets
+     * @param non-empty-list<Union> $path
+     * @param Closure(Union, non-empty-list<Union>): Union $update_aliased_container
+     */
+    private static function removeFromPossiblyAliasedContainers(
+        Codebase $codebase,
+        Context $context,
+        string $container_id,
+        array $written_offsets,
+        array $path,
+        Closure $update_aliased_container,
+    ): void {
+        $bound_ids = $context->references_possibly_bound_to !== []
+            ? $context->getVarsPossiblyBoundWith($container_id)
+            : $context->getVarsBoundTo($container_id);
+
+        foreach ([$container_id, ...$bound_ids] as $array_id) {
+            if (isset($context->vars_in_scope[$array_id])) {
+                $container_type = $update_aliased_container($context->vars_in_scope[$array_id], $path);
+                $context->vars_in_scope[$array_id] = $container_type;
+                $context->releaseKeysBoundToList($array_id);
+                $context->removeVarFromConflictingClauses($array_id, $container_type);
+            }
+        }
+
+        foreach ($bound_ids as $bound_id) {
+            self::removeAliasedOffsets(
+                $codebase,
+                $context,
+                $bound_id,
+                $written_offsets,
+                $update_aliased_container,
+                root_may_alias: true,
+            );
         }
     }
 
