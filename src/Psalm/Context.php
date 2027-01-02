@@ -1669,10 +1669,16 @@ final class Context
     {
         $had_references = $this->references_in_scope !== [];
 
-        if ($keep_references_possibly_bound) {
-            foreach ($this->getVarsBoundTo($remove_var_id) as $bound_var_id) {
-                $this->references_possibly_bound_to[$remove_var_id][$bound_var_id] = true;
-                $this->references_possibly_bound_to[$bound_var_id][$remove_var_id] = true;
+        $bound_var_ids = $keep_references_possibly_bound ? $this->getVarsBoundTo($remove_var_id) : [];
+
+        if ($bound_var_ids !== []) {
+            $target_id = ArrayAssignmentAnalyzer::resolveReferenceArrayOffsets($this, $remove_var_id);
+
+            foreach ($bound_var_ids as $bound_var_id) {
+                if ($bound_var_id !== $target_id) {
+                    $this->references_possibly_bound_to[$target_id][$bound_var_id] = true;
+                    $this->references_possibly_bound_to[$bound_var_id][$target_id] = true;
+                }
             }
         }
 

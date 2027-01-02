@@ -7530,6 +7530,45 @@ final class ArrayAccessTest extends TestCase
                         }
                     }',
             ],
+            'unsetThroughADifferentVariableKeyKeepsLiteralOffsetFact' => [
+                'code' => '<?php
+                    /** @param array<string, int|null> $a */
+                    function f(array $a, string $key): int {
+                        if ($key !== "x" && isset($a["x"])) {
+                            unset($a[$key]);
+                            return $a["x"];
+                        }
+                        return 0;
+                    }',
+            ],
+            'unsetThroughADifferentVariableKeyKeepsComputedOffsetFact' => [
+                'code' => '<?php
+                    /**
+                     * @param array<string, string> $names
+                     * @param array<string, int|null> $counts
+                     */
+                    function f(array $names, array $counts, string $key): int {
+                        if ($key !== "x" && isset($counts[$names["x"]])) {
+                            unset($names[$key]);
+                            return $counts[$names["x"]];
+                        }
+                        return 0;
+                    }',
+            ],
+            'unsetOfADifferentLiteralKeyKeepsComputedOffsetFact' => [
+                'code' => '<?php
+                    /**
+                     * @param array<string, string> $names
+                     * @param array<string, int|null> $counts
+                     */
+                    function f(array $names, array $counts, string $key): int {
+                        if ($key !== "x" && isset($counts[$names[$key]])) {
+                            unset($names["x"]);
+                            return $counts[$names[$key]];
+                        }
+                        return 0;
+                    }',
+            ],
             'issetUnderANestedOffsetIsKeptWhenTheKeyDiffers' => [
                 'code' => <<<'PHP'
                     <?php
@@ -10450,6 +10489,20 @@ final class ArrayAccessTest extends TestCase
                     }',
                 'error_message' => 'PossiblyInvalidArrayOffset - src' . DIRECTORY_SEPARATOR . 'somefile.php:9:34',
             ],
+            'unsetThroughAVariableKeyInvalidatesLiteralOffsetFact' => [
+                'code' => '<?php
+                    /**
+                     * @param array{x?: int, y?: int} $a
+                     * @param "x"|"y" $key
+                     */
+                    function f(array $a, string $key): void {
+                        if (isset($a["x"])) {
+                            unset($a[$key]);
+                            echo $a["x"];
+                        }
+                    }',
+                'error_message' => 'PossiblyUndefinedArrayOffset - src' . DIRECTORY_SEPARATOR . 'somefile.php:9:34',
+            ],
             'unsetStillInvalidatesAnOffsetWhenAnOrGuardAllowsTheKey' => [
                 'code' => '<?php
                     /**
@@ -10477,6 +10530,20 @@ final class ArrayAccessTest extends TestCase
                         }
                     }',
                 'error_message' => 'PossiblyInvalidArrayOffset - src' . DIRECTORY_SEPARATOR . 'somefile.php:9:34',
+            ],
+            'unsetThroughAVariableKeyCanStillRemoveALiteralIntegerKey' => [
+                'code' => '<?php
+                    /**
+                     * @param array{0?: string, 1?: string} $a
+                     * @param 0|"0"|1 $key
+                     */
+                    function f(array $a, $key): void {
+                        if ($key !== "0" && isset($a[0])) {
+                            unset($a[$key]);
+                            echo $a[0];
+                        }
+                    }',
+                'error_message' => 'PossiblyUndefinedArrayOffset - src' . DIRECTORY_SEPARATOR . 'somefile.php:9:34',
             ],
             'nestedUnsetPossibleKeyInvalidatesIssetFact' => [
                 'code' => '<?php

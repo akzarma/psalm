@@ -92,6 +92,7 @@ use function array_keys;
 use function array_map;
 use function array_pop;
 use function array_reverse;
+use function array_search;
 use function array_shift;
 use function array_slice;
 use function array_values;
@@ -1284,6 +1285,49 @@ final class ArrayAssignmentAnalyzer
         $int_key = ArrayAnalyzer::getLiteralArrayKeyInt($key);
 
         return $int_key === false ? $key : $int_key;
+    }
+
+    /**
+     * Keep known array keys when the expression that named a reference target can change later.
+     *
+     * @internal
+     * @psalm-capabilities read-props|write-this-props|write-refs
+     */
+    public static function resolveReferenceArrayOffsets(Context $context, string $item_id): string
+    {
+        if (!str_ends_with($item_id, ']')) {
+            return $item_id;
+        }
+
+        $parts = Reconciler::breakUpPathIntoParts($item_id);
+        $first_bracket = array_search('[', $parts, true);
+
+        if (!is_int($first_bracket) || $first_bracket === 0) {
+            return $item_id;
+        }
+
+        $array_id = implode('', array_slice($parts, 0, $first_bracket));
+
+        for ($i = $first_bracket, $count = count($parts); $i < $count; $i += 3) {
+            if ($parts[$i] !== '[' || ($parts[$i + 2] ?? null) !== ']') {
+                return $item_id;
+            }
+
+            $offset = $parts[$i + 1];
+            $offset_type = $context->vars_in_scope[$offset] ?? null;
+
+            if ($offset_type !== null && ($context->vars_in_scope[$array_id] ?? null)?->isArray()) {
+                $key = self::getOnlyLiteralKey(self::getArrayKeysOfOffsetType($offset_type));
+
+                if ($key !== null) {
+                    $parts[$i + 1] = is_int($key) ? (string) $key : ExpressionIdentifier::quoteOffset($key);
+                }
+            }
+
+            $array_id .= '[' . $offset . ']';
+        }
+
+        return implode('', $parts);
     }
 
     /**
@@ -4360,6 +4404,7 @@ final class ArrayAssignmentAnalyzer
         string $root_var_id,
         array $written_offsets,
         ?Closure $update_aliased_container = null,
+        bool $root_may_alias = false,
     ): void {
         $key_types = [];
         $vars_in_scope = $context->vars_in_scope;
@@ -4412,9 +4457,9 @@ final class ArrayAssignmentAnalyzer
 
             $position = strlen($root_var_id);
             $array_position = $position;
-            $is_written_path = true;
+            $is_written_path = !$root_may_alias;
             $is_under_written_offset = true;
-            $reference_may_survive = false;
+            $reference_may_survive = $root_may_alias;
 
             foreach ($written_offsets as $depth => $written_offset) {
                 if ($written_offset === null) {
@@ -4460,6 +4505,18 @@ final class ArrayAssignmentAnalyzer
                         $context->vars_in_scope[$var_id] = $container_type;
                         $context->releaseKeysBoundToList($var_id);
                         $context->removeVarFromConflictingClauses($var_id, $container_type);
+
+                        foreach ($context->getVarsBoundTo($var_id) as $bound_var_id) {
+                            self::removeAliasedOffsets(
+                                $codebase,
+                                $context,
+                                $bound_var_id,
+                                array_slice($written_offsets, $depth),
+                                $update_aliased_container,
+                                root_may_alias: true,
+                            );
+                        }
+
                         continue 2;
                     }
 
@@ -4470,20 +4527,30 @@ final class ArrayAssignmentAnalyzer
                 if ($key !== $written_key) {
                     $written_literal_key = $written_literal_keys[$depth]
                         ??= self::getOnlyLiteralKey($written_key_type) ?? false;
+                    $offset_id = substr($key, 1, -1);
 
-                    if ($written_literal_key !== false) {
+                    if ($written_literal_key !== false || $excluded_string_keys !== []) {
                         $literal_key = $literal_keys[$key]
-                            ??= self::getLiteralKeyOfOffset(substr($key, 1, -1))
-                                ?? self::getClassNameOfOffset(substr($key, 1, -1))
+                            ??= self::getLiteralKeyOfOffset($offset_id)
+                                ?? self::getClassNameOfOffset($offset_id)
                                 ?? false;
 
-                        // two different literal keys never alias, which spares comparing their types
-                        if ($literal_key !== false && $literal_key !== $written_literal_key) {
+                        // Two different literal keys never alias, which spares comparing their types.
+                        if ($written_literal_key !== false
+                            && $literal_key !== false
+                            && $literal_key !== $written_literal_key
+                        ) {
                             continue 2;
                         }
 
-                        if (is_string($written_literal_key)
-                            && isset($excluded_string_keys[substr($key, 1, -1)][$written_literal_key])
+                        if ($excluded_string_keys !== []
+                            && self::offsetsAreDisjointByGuard(
+                                $excluded_string_keys,
+                                $offset_id,
+                                $literal_key,
+                                substr($written_key, 1, -1),
+                                $written_literal_key,
+                            )
                             && ($vars_in_scope[substr($var_id, 0, $position)] ?? null)?->isArray()
                         ) {
                             continue 2;
@@ -4491,7 +4558,7 @@ final class ArrayAssignmentAnalyzer
                     }
 
                     $key_types[$key] ??= self::getArrayKeysOfOffsetType(
-                        self::getTypeOfOffset($context, substr($key, 1, -1)),
+                        self::getTypeOfOffset($context, $offset_id),
                     );
 
                     if (!UnionTypeComparator::canExpressionTypesBeIdentical(
@@ -4590,13 +4657,17 @@ final class ArrayAssignmentAnalyzer
             if ($key !== $written_offset[0]) {
                 $offset_id = substr($key, 1, -1);
 
-                if (isset($excluded_string_keys[$offset_id])) {
-                    $written_literal_key = self::getOnlyLiteralKey($written_offset[1]);
+                if ($excluded_string_keys !== []) {
                     $array_id = substr($var_id, $array_start, $position - $array_start);
 
-                    if (is_string($written_literal_key)
-                        && isset($excluded_string_keys[$offset_id][$written_literal_key])
-                        && ($context->vars_in_scope[$array_id] ?? null)?->isArray()
+                    if (($context->vars_in_scope[$array_id] ?? null)?->isArray()
+                        && self::offsetsAreDisjointByGuard(
+                            $excluded_string_keys,
+                            $offset_id,
+                            self::getLiteralKeyOfOffset($offset_id),
+                            substr($written_offset[0], 1, -1),
+                            self::getOnlyLiteralKey($written_offset[1]),
+                        )
                     ) {
                         return false;
                     }
@@ -4615,6 +4686,21 @@ final class ArrayAssignmentAnalyzer
         }
 
         return true;
+    }
+
+    /**
+     * @param array<string, array<array-key, true>> $excluded_string_keys
+     * @psalm-pure
+     */
+    private static function offsetsAreDisjointByGuard(
+        array $excluded_string_keys,
+        string $offset_id,
+        int|string|false|null $literal_key,
+        string $written_offset_id,
+        int|string|false|null $written_literal_key,
+    ): bool {
+        return (is_string($written_literal_key) && isset($excluded_string_keys[$offset_id][$written_literal_key]))
+            || (is_string($literal_key) && isset($excluded_string_keys[$written_offset_id][$literal_key]));
     }
 
     /**
